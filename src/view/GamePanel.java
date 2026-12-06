@@ -2,14 +2,18 @@ package view;
 
 import engine.BinSlot;
 import engine.GameConfig;
+import engine.GameEvent;
 import engine.GameManager;
 import engine.GameMode;
 import engine.GamePhase;
+import engine.GameState;
 import engine.LevelData;
 import engine.EcoFacts;
 import engine.Playfield;
 import engine.RunStats;
 import engine.TutorialManager;
+import io.SettingsManager;
+import model.Achievement;
 import model.BinType;
 import model.ScoreEntry;
 import model.Trash;
@@ -24,13 +28,19 @@ import javafx.scene.image.Image;
 import javafx.scene.paint.Color;
 import javafx.scene.shape.ArcType;
 import javafx.scene.text.Font;
-import javafx.scene.text.FontWeight;
 import javafx.scene.text.Text;
 
 public class GamePanel extends Canvas {
 
     private static final int WIDTH = GameConfig.WINDOW_WIDTH;
     private static final int HEIGHT = GameConfig.WINDOW_HEIGHT;
+
+    private static final int TRANSITION_TICKS = 14;   // the quick fade when the screen changes
+    private static final int TOAST_TICKS = 190;       // how long a trophy banner stays
+
+    // codes returned by settingsHit()
+    public static final int SET_NONE = 0, SET_MUSIC_DOWN = 1, SET_MUSIC_UP = 2, SET_SFX_DOWN = 3,
+            SET_SFX_UP = 4, SET_MUTE = 5, SET_SCANLINES = 6, SET_FONT = 7, SET_BACK = 8;
 
     private final GameManager gameManager;
     private final int width = WIDTH;
@@ -43,9 +53,12 @@ public class GamePanel extends Canvas {
     private final int TURTLE_SIZE = 200;
 
     // buttons: {x, y, width, height}
-    private final int[] BTN_LEVELS = {centerX - 110, 290, 220, 60};
-    private final int[] BTN_UNLIMITED = {centerX - 110, 370, 220, 60};
-    private final int[] BTN_TUTORIAL = {centerX - 110, 450, 220, 60};
+    private final int[] BTN_LEVELS = {centerX - 110, 262, 220, 56};
+    private final int[] BTN_UNLIMITED = {centerX - 110, 330, 220, 56};
+    private final int[] BTN_TUTORIAL = {centerX - 110, 398, 220, 56};
+    private final int[] BTN_MENU_HELP = {centerX - 222, 472, 140, 40};
+    private final int[] BTN_MENU_TROPHIES = {centerX - 70, 472, 140, 40};
+    private final int[] BTN_MENU_SETTINGS = {centerX + 82, 472, 140, 40};
     private final int[] BTN_INTRO_START = {centerX - 70, 430, 140, 40};
     private final int[] BTN_COMPLETE_NEXT = {centerX - 165, 360, 160, 44};
     private final int[] BTN_COMPLETE_MENU = {centerX + 5, 360, 160, 44};
@@ -53,12 +66,24 @@ public class GamePanel extends Canvas {
     private final int[] BTN_GAMEOVER_MENU = {centerX + 10, 405, 128, 40};
     private final int[] BTN_BACK = {10, 10, 70, 32};
     private final int[] BTN_TUTORIAL_NEXT = {centerX - 75, 180, 150, 30};
+    private final int[] BTN_INSTRUCTIONS_BACK = {centerX - 70, 628, 140, 36};
+    private final int[] BTN_MUTE = {width - 44, 6, 34, 34};   // speaker icon, drawn on every screen
 
-    // pause: a small button in the sky while playing, and the three buttons on the pause card
+    // pause: a small button in the sky while playing, and the buttons on the pause card
     private final int[] BTN_PAUSE = {centerX - 45, 10, 90, 32};
     private final int[] BTN_PAUSE_RESUME = {centerX - 100, 275, 200, 44};
     private final int[] BTN_PAUSE_RESTART = {centerX - 100, 331, 200, 44};
     private final int[] BTN_PAUSE_MENU = {centerX - 100, 387, 200, 44};
+    private final int[] BTN_PAUSE_SOUND = {centerX - 100, 443, 200, 36};
+
+    // settings screen
+    private final int[] BTN_SET_MUSIC_DOWN = {centerX - 30, 205, 44, 40};
+    private final int[] BTN_SET_MUSIC_UP = {centerX + 190, 205, 44, 40};
+    private final int[] BTN_SET_SFX_DOWN = {centerX - 30, 275, 44, 40};
+    private final int[] BTN_SET_SFX_UP = {centerX + 190, 275, 44, 40};
+    private final int[] BTN_SET_MUTE = {centerX - 30, 345, 120, 40};
+    private final int[] BTN_SET_SCANLINES = {centerX - 30, 415, 120, 40};
+    private final int[] BTN_SET_FONT = {centerX - 30, 485, 120, 40};
 
     // the recap screen's button (it only appears once the animation has finished)
     private final int[] BTN_RECAP_CONTINUE = {centerX - 100, 627, 200, 38};
@@ -83,19 +108,37 @@ public class GamePanel extends Canvas {
     private final Color COLOR_MISS = Color.web("#6F3198");
     private final Color COLOR_SCORE = Color.web("#123A52");
     private final Color COLOR_LIVES = Color.web("#E0447A");
+    private final Color COLOR_GOLD = Color.web("#FFC83D");
     private final Color COLOR_SHADE = Color.rgb(0, 0, 0, 70 / 255.0);
     private final Color COLOR_GOOD = Color.web("#7CFC9A");
     private final Color COLOR_BAD = Color.web("#FF8A8A");
     private final Color COLOR_LOCKED = Color.web("#6B7C86");
     private final Color COLOR_LOCKED_TEXT = Color.web("#C9D3D9");
 
-    private final Font fontBOLD = Font.font("Arial", FontWeight.BOLD, 16);
-
     private final Assets assets = new Assets(); // your drawn pictures (optional, per item)
+    private final Effects effects = new Effects();
+
+    // trophy banners waiting to be shown, and screen-change fade
+    private final List<Achievement> toasts = new ArrayList<>();
+    private int toastTicks = 0;
+    private int lastScreenKey = -1;
+    private int transitionTicks = 0;
 
     // the recap's lesson is word-wrapped once, not every frame
     private String lessonCacheText = "";
     private List<String> lessonCacheLines = new ArrayList<>();
+
+    // the HOW TO PLAY text (heading, body) - wrapped once, on first use
+    private final String[][] HOW_TO = {
+        {"THE GOAL", "Trash washes in from both sides of the sea. Drag each piece onto the bin that matches its material before it floats away."},
+        {"MIXED TRASH", "A purple badge means a piece is made of several materials. Double-click it to split it, then sort every part. Dropping it whole costs a life."},
+        {"LIVES", "A wrong bin, an unsplit drop or a piece that floats away costs a life, and the turtle gets sicker. Lose all three and the run is over."},
+        {"COMBOS", "Every 3 correct sorts in a row raises your score multiplier (up to x5). One mistake resets it. Sort 8 in a row to heal the turtle."},
+        {"GOLDEN TRASH", "Shiny golden pieces are worth big bonus points - but they still have to go in the right bin!"},
+        {"MODES", "LEVELS: clear each level to unlock the next, and finish with the special level. UNLIMITED: endless stages - how high can you score?"},
+        {"CONTROLS", "Mouse: drag and drop, double-click to split.  ESC: pause.  R: restart.  M: menu.  F11: fullscreen.  Speaker icon: mute."}
+    };
+    private List<List<String>> howToLines = null;
 
     public GamePanel(GameManager gameManager) {
         super(WIDTH, HEIGHT);
@@ -105,14 +148,38 @@ public class GamePanel extends Canvas {
     // Called from outside every tick
     public void render() {
         GraphicsContext gc = getGraphicsContext2D();
+        Fonts.setRetro(gameManager.getSettings().isRetroFont());
+
+        GameState state = gameManager.getState();
+        GamePhase phase = state == GameState.PLAYING ? gameManager.getPhase() : null;
+        boolean frozen = phase == GamePhase.PAUSED;
+
+        // a short fade whenever the screen changes (pausing and resuming don't count)
+        int phaseKey = (phase == null || phase == GamePhase.PAUSED) ? GamePhase.RUNNING.ordinal() : phase.ordinal();
+        int screenKey = state.ordinal() * 10 + phaseKey;
+        if (screenKey != lastScreenKey) {
+            lastScreenKey = screenKey;
+            transitionTicks = TRANSITION_TICKS;
+        }
+        if (!frozen) {
+            effects.update();
+            if (transitionTicks > 0) {
+                transitionTicks--;
+            }
+            tickToasts();
+        }
+
+        gc.setGlobalAlpha(1.0);
         gc.clearRect(0, 0, width, height);
 
         // Canvas keeps its state between frames, so reset what we rely on
-        gc.setFont(fontBOLD);
+        gc.setFont(bold(16));
         gc.setImageSmoothing(true);
         gc.setLineWidth(1);
 
-        switch (gameManager.getState()) {
+        gc.save();
+        gc.translate(effects.getShakeX(), effects.getShakeY());
+        switch (state) {
             case MENU:
                 drawMenu(gc);
                 break;
@@ -122,9 +189,131 @@ public class GamePanel extends Canvas {
             case TUTORIAL:
                 drawTutorial(gc);
                 break;
+            case INSTRUCTIONS:
+                drawInstructions(gc);
+                break;
+            case ACHIEVEMENTS:
+                drawAchievements(gc);
+                break;
+            case SETTINGS:
+                drawSettings(gc);
+                break;
             default:
                 drawGame(gc);
                 break;
+        }
+        effects.draw(gc);
+        gc.restore();
+
+        if (gameManager.getSettings().isScanlines()) {
+            drawScanlines(gc);
+        }
+        effects.drawFlash(gc, width, height);
+        drawToast(gc);
+        drawMuteButton(gc);
+
+        if (transitionTicks > 0) {
+            gc.setFill(Color.rgb(8, 20, 30, transitionTicks / (double) TRANSITION_TICKS));
+            gc.fillRect(0, 0, width, height);
+        }
+    }
+
+    // ================= events from the rules =================
+
+    public void onEvent(GameEvent e) {
+        double x = e.getX();
+        double y = e.getY();
+
+        switch (e.getType()) {
+            case SORTED: {
+                BinType bin = e.getBin();
+                effects.burst(x, y, bin != null ? getBinColor(bin) : Color.WHITE, 16, 3.2);
+                effects.burst(x, y, Color.WHITE, 6, 2.2);
+                if (bin != null) effects.pulseBin(bin);
+                if (e.getValue() > 0) {
+                    effects.popup("+" + e.getValue(), x, y - 36, COLOR_GOOD, e.getExtra() >= GameManager.STREAK_PER_TIER ? 26 : 22);
+                }
+                break;
+            }
+            case GOLDEN:
+                effects.burst(x, y, COLOR_GOLD, 36, 4.5);
+                effects.popup("GOLDEN +" + e.getValue(), x, y - 70, COLOR_GOLD, 20);
+                break;
+            case WRONG:
+                effects.burst(x, y, COLOR_BAD, 18, 3.5);
+                effects.popup("WRONG BIN!", x, y - 36, COLOR_BAD, 20);
+                effects.shake(7);
+                effects.flash(Color.RED, 10);
+                break;
+            case UNSPLIT:
+                effects.burst(x, y, COLOR_BAD, 14, 3);
+                effects.popup("SPLIT IT FIRST!", x, y - 36, COLOR_BAD, 18);
+                effects.shake(7);
+                effects.flash(Color.RED, 10);
+                break;
+            case NEEDS_SPLIT:
+                effects.popup("SPLIT IT FIRST!", x, y - 36, COLOR_BAD, 16);
+                break;
+            case MISSED:
+                effects.burst(x, y, COLOR_MISS, 12, 2.5);
+                effects.popup("MISSED!", x, y - 24, COLOR_BAD, 20);
+                effects.shake(5);
+                break;
+            case SPLIT:
+                effects.burst(x, y, Color.WHITE, 14, 3);
+                effects.popup("SPLIT!", x, y - 30, Color.YELLOW, 18);
+                break;
+            case STREAK:
+                effects.burst(centerX, 170, Color.YELLOW, 30, 4.5);
+                effects.popup("COMBO x" + e.getValue() + "!", centerX, 170, Color.YELLOW, 34);
+                break;
+            case EXTRA_LIFE:
+                effects.burst(TURTLE_X, TURTLE_Y, COLOR_GOOD, 30, 4);
+                effects.popup("+1 LIFE", TURTLE_X, TURTLE_Y - 90, COLOR_GOOD, 24);
+                break;
+            case STAGE_UP:
+                effects.popup("STAGE " + e.getValue(), centerX, 170, Color.WHITE, 30);
+                break;
+            case BONUS:
+                // sits in the gap between the bin tiles and "WHAT WENT WRONG" on the recap card
+                effects.popup(e.getText() + " +" + e.getValue(), centerX, 315, Color.YELLOW, 20, false);
+                break;
+            case LEVEL_COMPLETE:
+                effects.confetti(width);
+                break;
+            case VICTORY:
+                effects.confetti(width);
+                effects.confetti(width);
+                break;
+            case GAME_OVER:
+                effects.flash(Color.BLACK, 24);
+                effects.shake(9);
+                break;
+            case RECORD:
+                effects.confetti(width);
+                break;
+            case ACHIEVEMENT:
+                try {
+                    toasts.add(Achievement.valueOf(e.getText()));
+                    if (toasts.size() == 1) {
+                        toastTicks = TOAST_TICKS;
+                    }
+                } catch (IllegalArgumentException ex) {
+                    // unknown trophy name: ignore
+                }
+                break;
+            default:
+                break;
+        }
+    }
+
+    private void tickToasts() {
+        if (!toasts.isEmpty()) {
+            toastTicks--;
+            if (toastTicks <= 0) {
+                toasts.remove(0);
+                toastTicks = TOAST_TICKS;
+            }
         }
     }
 
@@ -132,18 +321,20 @@ public class GamePanel extends Canvas {
 
     private void drawMenu(GraphicsContext gc) {
         drawBackground(gc);
+        long now = System.currentTimeMillis();
 
-        Font titleFont = Font.font("Arial", FontWeight.BOLD, 52);
+        Font titleFont = bold(52);
         gc.setFill(COLOR_SHADE);
-        drawCentered(gc, "SEA SWEEP", titleFont, centerX + 3, 133);
+        drawCentered(gc, "SEA SWEEP", titleFont, centerX + 3, 113);
         gc.setFill(COLOR_SCORE);
-        drawCentered(gc, "SEA SWEEP", titleFont, centerX, 130);
-        drawCentered(gc, "Sort the trash. Save the sea.", bold(18), centerX, 165);
+        drawCentered(gc, "SEA SWEEP", titleFont, centerX, 110);
+        drawCentered(gc, "Sort the trash. Save the sea.", bold(18), centerX, 145);
 
-        // a few of the trash pieces
+        // a few of the trash pieces, bobbing on the waves
         TrashKind[] showcase = {TrashKind.PAPER_TRASH, TrashKind.PLASTIC_TRASH, TrashKind.WINE_BOTTLE, TrashKind.CAN};
         for (int i = 0; i < showcase.length; i++) {
-            drawKindSprite(gc, showcase[i], centerX - 150 + i * 100, 215, 60);
+            double bob = Math.sin(now / 320.0 + i * 0.9) * 6;
+            drawKindSprite(gc, showcase[i], centerX - 150 + i * 100, 200 + bob, 60);
         }
 
         Font btnFont = bold(26);
@@ -151,8 +342,184 @@ public class GamePanel extends Canvas {
         drawButton(gc, BTN_UNLIMITED, COLOR_PAPER, "UNLIMITED", btnFont, COLOR_SCORE, true);
         drawButton(gc, BTN_TUTORIAL, COLOR_PLASTIC, "TUTORIAL", btnFont, Color.WHITE, true);
 
+        Font small = bold(13);
+        drawButton(gc, BTN_MENU_HELP, Color.WHITE, "HOW TO PLAY", small, COLOR_SCORE, true);
+        drawButton(gc, BTN_MENU_TROPHIES, Color.WHITE, "TROPHIES " + gameManager.getUnlockedCount() + "/" + Achievement.values().length,
+                small, COLOR_SCORE, true);
+        drawButton(gc, BTN_MENU_SETTINGS, Color.WHITE, "SETTINGS", small, COLOR_SCORE, true);
+
+        // personal bests
         gc.setFill(Color.WHITE);
-        drawCentered(gc, "L: levels     U: unlimited     T: tutorial", Font.font("Arial", FontWeight.NORMAL, 14), centerX, 540);
+        drawCentered(gc, "BEST   LEVELS " + gameManager.getBestScore(GameMode.LEVELS)
+                + "   UNLIMITED " + gameManager.getBestScore(GameMode.UNLIMITED), bold(14), centerX, 548);
+        int bestStreak = gameManager.getBestStreakEver();
+        if (bestStreak > 0) {
+            drawCentered(gc, "BEST COMBO " + bestStreak + " IN A ROW", bold(12), centerX, 572);
+        }
+
+        drawCentered(gc, "L: levels   U: unlimited   T: tutorial   H: help   A: trophies   S: settings",
+                plain(13), centerX, 606);
+
+        if ((now / 550) % 2 == 0) {
+            gc.setFill(Color.YELLOW);
+            drawCentered(gc, "PRESS ENTER TO PLAY", bold(20), centerX, 650);
+        }
+    }
+
+    // ---- how to play ----
+
+    private void drawInstructions(GraphicsContext gc) {
+        drawBackground(gc);
+        gc.setFill(Color.rgb(0, 0, 0, 110 / 255.0));
+        gc.fillRect(0, 0, width, height);
+        gc.setFill(COLOR_SCORE);
+        gc.fillRoundRect(50, 25, 800, 650, 28, 28);
+
+        gc.setFill(Color.YELLOW);
+        drawCentered(gc, "HOW TO PLAY", bold(34), centerX, 78);
+
+        List<List<String>> wrapped = howToLines();
+        double y = 118;
+        for (int i = 0; i < HOW_TO.length; i++) {
+            gc.setFill(Color.YELLOW);
+            gc.setFont(bold(18));
+            gc.fillText(HOW_TO[i][0], 90, y);
+            y += 22;
+
+            gc.setFill(Color.WHITE);
+            gc.setFont(plain(15));
+            for (String line : wrapped.get(i)) {
+                gc.fillText(line, 90, y);
+                y += 20;
+            }
+            y += 12;
+        }
+
+        drawButton(gc, BTN_INSTRUCTIONS_BACK, COLOR_GLASS, "BACK", bold(16), Color.WHITE, false);
+    }
+
+    private List<List<String>> howToLines() {
+        if (howToLines == null) {
+            howToLines = new ArrayList<>();
+            Font font = plain(15);
+            for (String[] section : HOW_TO) {
+                howToLines.add(wrapText(section[1], font, 720));
+            }
+        }
+        return howToLines;
+    }
+
+    // ---- trophies ----
+
+    private void drawAchievements(GraphicsContext gc) {
+        drawBackground(gc);
+
+        Font titleFont = bold(40);
+        gc.setFill(COLOR_SHADE);
+        drawCentered(gc, "TROPHIES", titleFont, centerX + 3, 103);
+        gc.setFill(COLOR_SCORE);
+        drawCentered(gc, "TROPHIES", titleFont, centerX, 100);
+        drawCentered(gc, gameManager.getUnlockedCount() + " of " + Achievement.values().length + " unlocked",
+                bold(16), centerX, 135);
+
+        Achievement[] all = Achievement.values();
+        int cellW = 410;
+        int cellH = 62;
+        int gap = 10;
+        int startX = (width - (2 * cellW + gap)) / 2;
+        int startY = 160;
+
+        for (int i = 0; i < all.length; i++) {
+            Achievement a = all[i];
+            int x = startX + (i % 2) * (cellW + gap);
+            int y = startY + (i / 2) * (cellH + gap);
+            boolean got = gameManager.isAchievementUnlocked(a);
+            boolean hidden = a.isSecret() && !got;
+
+            gc.setFill(COLOR_SHADE);
+            gc.fillRoundRect(x + 3, y + 4, cellW, cellH, 14, 14);
+            gc.setFill(got ? COLOR_SCORE : COLOR_LOCKED);
+            gc.fillRoundRect(x, y, cellW, cellH, 14, 14);
+            if (got) {
+                gc.setStroke(COLOR_GOLD);
+                gc.setLineWidth(3);
+                gc.strokeRoundRect(x, y, cellW, cellH, 14, 14);
+                gc.setLineWidth(1);
+                drawStar(gc, x + 34, y + 31, 19, COLOR_GOLD);
+            } else {
+                drawPadlock(gc, x + 34, y + 27);
+            }
+
+            gc.setFill(got ? Color.WHITE : COLOR_LOCKED_TEXT);
+            gc.setFont(bold(15));
+            gc.fillText(hidden ? "???" : a.getTitle(), x + 68, y + 27);
+            gc.setFont(plain(13));
+            gc.fillText(hidden ? "A secret. Keep sweeping to find it!" : a.getDescription(), x + 68, y + 48);
+        }
+
+        drawButton(gc, BTN_BACK, Color.WHITE, "BACK", bold(14), COLOR_MISS, false);
+    }
+
+    // ---- settings ----
+
+    private void drawSettings(GraphicsContext gc) {
+        drawBackground(gc);
+        SettingsManager s = gameManager.getSettings();
+
+        Font titleFont = bold(40);
+        gc.setFill(COLOR_SHADE);
+        drawCentered(gc, "SETTINGS", titleFont, centerX + 3, 103);
+        gc.setFill(COLOR_SCORE);
+        drawCentered(gc, "SETTINGS", titleFont, centerX, 100);
+
+        gc.setFill(COLOR_SCORE);
+        gc.fillRoundRect(centerX - 300, 170, 600, 400, 24, 24);
+
+        gc.setFill(Color.WHITE);
+        gc.setFont(bold(16));
+        gc.fillText("MUSIC VOLUME", centerX - 270, 231);
+        gc.fillText("EFFECTS VOLUME", centerX - 270, 301);
+        gc.fillText("MUTE ALL", centerX - 270, 371);
+        gc.fillText("SCANLINES", centerX - 270, 441);
+        gc.fillText("PIXEL FONT", centerX - 270, 511);
+
+        drawVolumeRow(gc, BTN_SET_MUSIC_DOWN, BTN_SET_MUSIC_UP, s.getMusicVolume());
+        drawVolumeRow(gc, BTN_SET_SFX_DOWN, BTN_SET_SFX_UP, s.getSfxVolume());
+
+        drawButton(gc, BTN_SET_MUTE, s.isMuted() ? COLOR_TIN : COLOR_GLASS, s.isMuted() ? "YES" : "NO", bold(16), Color.WHITE, false);
+        drawButton(gc, BTN_SET_SCANLINES, s.isScanlines() ? COLOR_GLASS : COLOR_LOCKED, s.isScanlines() ? "ON" : "OFF", bold(16), Color.WHITE, false);
+        String fontText = !Fonts.isRetroAvailable() ? "N/A" : (s.isRetroFont() ? "ON" : "OFF");
+        drawButton(gc, BTN_SET_FONT, (Fonts.isRetroAvailable() && s.isRetroFont()) ? COLOR_GLASS : COLOR_LOCKED,
+                fontText, bold(16), Color.WHITE, false);
+
+        gc.setFill(COLOR_LOCKED_TEXT);
+        drawCentered(gc, "Changes are saved automatically.   ESC: back", plain(13), centerX, 556);
+
+        drawButton(gc, BTN_BACK, Color.WHITE, "BACK", bold(14), COLOR_MISS, false);
+    }
+
+    private void drawVolumeRow(GraphicsContext gc, int[] down, int[] up, double volume) {
+        drawButton(gc, down, COLOR_PLASTIC, "-", bold(22), Color.WHITE, false);
+        drawButton(gc, up, COLOR_PLASTIC, "+", bold(22), Color.WHITE, false);
+
+        int filled = (int) Math.round(volume * 10);
+        for (int k = 0; k < 10; k++) {
+            gc.setFill(k < filled ? COLOR_GOOD : COLOR_LOCKED);
+            gc.fillRect(centerX + 22 + k * 16, down[1] + 10, 14, 20);
+        }
+    }
+
+    // which settings control is at this point (SET_NONE = none)
+    public int settingsHit(double x, double y) {
+        if (hit(BTN_SET_MUSIC_DOWN, x, y)) return SET_MUSIC_DOWN;
+        if (hit(BTN_SET_MUSIC_UP, x, y)) return SET_MUSIC_UP;
+        if (hit(BTN_SET_SFX_DOWN, x, y)) return SET_SFX_DOWN;
+        if (hit(BTN_SET_SFX_UP, x, y)) return SET_SFX_UP;
+        if (hit(BTN_SET_MUTE, x, y)) return SET_MUTE;
+        if (hit(BTN_SET_SCANLINES, x, y)) return SET_SCANLINES;
+        if (hit(BTN_SET_FONT, x, y)) return SET_FONT;
+        if (hit(BTN_BACK, x, y)) return SET_BACK;
+        return SET_NONE;
     }
 
     // ---- level select: a grid of locked / open / cleared levels ----
@@ -244,6 +611,19 @@ public class GamePanel extends Canvas {
         gc.fillRoundRect(cx - 10, cy - 4, 20, 16, 4, 4);               // body
     }
 
+    private void drawStar(GraphicsContext gc, double cx, double cy, double r, Color color) {
+        double[] xs = new double[10];
+        double[] ys = new double[10];
+        for (int i = 0; i < 10; i++) {
+            double rad = (i % 2 == 0) ? r : r * 0.45;
+            double a = -Math.PI / 2 + i * Math.PI / 5;
+            xs[i] = cx + Math.cos(a) * rad;
+            ys[i] = cy + Math.sin(a) * rad;
+        }
+        gc.setFill(color);
+        gc.fillPolygon(xs, ys, 10);
+    }
+
     private int[] levelCell(int level) {
         if (level == LevelData.SPECIAL_LEVEL) {
             int y = GRID_Y + 2 * (CELL_H + CELL_GAP);
@@ -279,13 +659,13 @@ public class GamePanel extends Canvas {
         gc.setFill(Color.YELLOW);
         drawCentered(gc, tutorial.getTitle(), bold(22), centerX, 48);
 
-        Font stepFont = Font.font("Arial", FontWeight.NORMAL, 12);
+        Font stepFont = plain(12);
         String stepText = tutorial.getStepNumber() + "/" + tutorial.getTotalSteps();
         gc.setFill(Color.WHITE);
         gc.setFont(stepFont);
         gc.fillText(stepText, panelX + 445 - textWidth(stepText, stepFont), 38);
 
-        Font bodyFont = Font.font("Arial", FontWeight.NORMAL, 15);
+        Font bodyFont = plain(15);
         String[] lines = tutorial.getBodyLines();
         for (int i = 0; i < lines.length; i++) {
             drawCentered(gc, lines[i], bodyFont, centerX, 80 + i * 22);
@@ -352,14 +732,29 @@ public class GamePanel extends Canvas {
         double hudCenter = width - 125;
 
         gc.setFill(COLOR_SCORE);
-        drawCentered(gc, "Score: " + gameManager.getScore(), fontBOLD, hudCenter, 30);
+        drawCentered(gc, "Score: " + gameManager.getScore(), bold(16), hudCenter, 30);
         drawCentered(gc, gameManager.getLevelLabel(), bold(14), hudCenter, 55);
 
         gc.setFill(COLOR_LIVES);
-        drawCentered(gc, "Lives: " + gameManager.getLives(), fontBOLD, hudCenter, 80);
+        drawCentered(gc, "Lives: " + gameManager.getLives(), bold(16), hudCenter, 80);
 
         gc.setFill(COLOR_SCORE);
         drawCentered(gc, gameManager.getProgressText(), bold(13), hudCenter, 104);
+
+        // combo: the streak, the multiplier it earns, and a 3-segment bar to the next multiplier
+        int streak = gameManager.getStreak();
+        if (streak > 0) {
+            int mult = gameManager.getMultiplier();
+            gc.setFill(mult >= 2 ? COLOR_LIVES : COLOR_SCORE);
+            drawCentered(gc, "STREAK " + streak + "  x" + mult, bold(14), hudCenter, 128);
+
+            boolean maxed = mult >= GameManager.MAX_MULTIPLIER;
+            int into = streak % GameManager.STREAK_PER_TIER;
+            for (int s = 0; s < GameManager.STREAK_PER_TIER; s++) {
+                gc.setFill(maxed || s < into ? COLOR_LIVES : COLOR_SHADE);
+                gc.fillRect(hudCenter - 80 + s * 55, 137, 50, 8);
+            }
+        }
     }
 
     // short banner above the sea: "NEW: Coffee Cup!", "Wrong bin!", "Washed away!"
@@ -411,6 +806,13 @@ public class GamePanel extends Canvas {
             gc.fillRoundRect(x - 4, y - 30, w + 8, h + 34, 20, 20);
         }
 
+        // a quick white flash when this bin has just caught something
+        int pulse = effects.getBinPulse(slot.getType());
+        if (pulse > 0) {
+            gc.setFill(Color.rgb(255, 255, 255, 0.5 * pulse / 12.0));
+            gc.fillRoundRect(x - 3, y - 3, w + 6, h + 6, 20, 20);
+        }
+
         // name plate above the bin
         String label = slot.getType().getLabel();
         Font font = bold(12);
@@ -424,12 +826,20 @@ public class GamePanel extends Canvas {
     private void drawTrash(GraphicsContext gc, Trash trash, boolean dragged) {
         double size = trash.getSize() * (dragged ? 1.15 : 1.0);
 
+        if (trash.isGolden()) {
+            drawGoldenGlow(gc, trash, size);
+        }
+
         if (dragged) {
             gc.setFill(COLOR_SHADE);
             gc.fillOval(trash.getX() - size / 2, trash.getY() + size / 2 - 4, size, 14);
         }
 
         drawKindSprite(gc, trash.getKind(), trash.getX(), trash.getY(), size);
+
+        if (trash.isGolden()) {
+            drawStar(gc, trash.getX() - size / 2 + 8, trash.getY() - size / 2 + 8, 11, COLOR_GOLD);
+        }
 
         if (trash.isComposite()) {
             // purple badge = made of several pieces (double-click to split)
@@ -439,6 +849,22 @@ public class GamePanel extends Canvas {
             gc.fillOval(bx - 11, by - 11, 22, 22);
             gc.setFill(Color.WHITE);
             drawCentered(gc, String.valueOf(trash.getKind().getParts().size()), bold(13), bx, by + 5);
+        }
+    }
+
+    // a pulsing gold halo with a few sparkles: a bonus piece
+    private void drawGoldenGlow(GraphicsContext gc, Trash trash, double size) {
+        double pulse = 0.5 + 0.5 * Math.sin(System.currentTimeMillis() / 160.0);
+        double r = size * (0.62 + 0.06 * pulse);
+        gc.setFill(Color.rgb(255, 200, 61, 0.22 + 0.2 * pulse));
+        gc.fillOval(trash.getX() - r, trash.getY() - r, r * 2, r * 2);
+        gc.setStroke(COLOR_GOLD);
+        gc.setLineWidth(3);
+        gc.strokeOval(trash.getX() - r, trash.getY() - r, r * 2, r * 2);
+        gc.setLineWidth(1);
+
+        if (Math.random() < 0.12) {
+            effects.sparkle(trash.getX() + (Math.random() - 0.5) * size, trash.getY() + (Math.random() - 0.5) * size);
         }
     }
 
@@ -490,7 +916,7 @@ public class GamePanel extends Canvas {
             drawKindSprite(gc, featured.get(i), cx, 315, 110);
         }
 
-        Font hintFont = Font.font("Arial", FontWeight.NORMAL, 15);
+        Font hintFont = plain(15);
         String[] hints = gameManager.getLevelData().getHintLines();
         for (int i = 0; i < hints.length; i++) {
             drawCentered(gc, hints[i], hintFont, centerX, 393 + i * 22);
@@ -507,10 +933,10 @@ public class GamePanel extends Canvas {
         drawCentered(gc, gameManager.getLevelData().getTitle() + " COMPLETE!", bold(28), centerX, 275);
 
         gc.setFill(Color.WHITE);
-        drawCentered(gc, "Score: " + gameManager.getScore(), Font.font("Arial", FontWeight.NORMAL, 20), centerX, 315);
+        drawCentered(gc, "Score: " + gameManager.getScore(), plain(20), centerX, 315);
 
         if (gameManager.getLevel() == (LevelData.SPECIAL_LEVEL - 1)) {
-            drawCentered(gc, "A special level is next!", Font.font("Arial", FontWeight.NORMAL, 14), centerX, 345);
+            drawCentered(gc, "A special level is next!", plain(14), centerX, 345);
         }
 
         drawButton(gc, BTN_COMPLETE_NEXT, COLOR_GLASS, "NEXT LEVEL", bold(18), Color.WHITE, false);
@@ -523,7 +949,7 @@ public class GamePanel extends Canvas {
         gc.fillRect(0, 0, width, height);
 
         gc.setFill(COLOR_SCORE);
-        gc.fillRoundRect(centerX - 160, 205, 320, 255, 24, 24);
+        gc.fillRoundRect(centerX - 160, 205, 320, 305, 24, 24);
 
         gc.setFill(Color.YELLOW);
         drawCentered(gc, "PAUSED", bold(34), centerX, 252);
@@ -531,10 +957,11 @@ public class GamePanel extends Canvas {
         drawButton(gc, BTN_PAUSE_RESUME, COLOR_GLASS, "RESUME", bold(20), Color.WHITE, false);
         drawButton(gc, BTN_PAUSE_RESTART, COLOR_PAPER, "RESTART", bold(20), COLOR_SCORE, false);
         drawButton(gc, BTN_PAUSE_MENU, Color.WHITE, "MENU", bold(20), COLOR_PLASTIC, false);
+        drawButton(gc, BTN_PAUSE_SOUND, COLOR_LOCKED,
+                gameManager.getSettings().isMuted() ? "SOUND: OFF" : "SOUND: ON", bold(14), Color.WHITE, false);
 
         gc.setFill(Color.WHITE);
-        drawCentered(gc, "ESC: resume     R: restart     M: menu",
-                Font.font("Arial", FontWeight.NORMAL, 13), centerX, 450);
+        drawCentered(gc, "ESC: resume     R: restart     M: menu", plain(13), centerX, 497);
     }
 
     // ================= recap: what you sorted, what went wrong, what to remember =================
@@ -555,7 +982,8 @@ public class GamePanel extends Canvas {
         drawCentered(gc, "Score " + gameManager.getScore()
                 + "   |   Sorted " + stats.getSortedCount()
                 + "   |   Missed " + stats.getMissedCount()
-                + "   |   Wrong " + stats.getWrongCount(), bold(16), centerX, 105);
+                + "   |   Wrong " + stats.getWrongCount()
+                + "   |   Combo " + gameManager.getBestStreak(), bold(16), centerX, 105);
 
         gc.setFill(Color.YELLOW);
         drawCentered(gc, "WHAT YOU SORTED", bold(15), centerX, 140);
@@ -571,8 +999,7 @@ public class GamePanel extends Canvas {
             drawButton(gc, BTN_RECAP_CONTINUE, COLOR_GLASS, "CONTINUE", bold(18), Color.WHITE, false);
         } else {
             gc.setFill(Color.WHITE);
-            drawCentered(gc, "Click or press ENTER to skip",
-                    Font.font("Arial", FontWeight.NORMAL, 13), centerX, 650);
+            drawCentered(gc, "Click or press ENTER to skip", plain(13), centerX, 650);
         }
     }
 
@@ -687,7 +1114,7 @@ public class GamePanel extends Canvas {
             return;
         }
 
-        Font textFont = Font.font("Arial", FontWeight.NORMAL, 14);
+        Font textFont = plain(14);
         int rows = stats.getMistakeRows();
         for (int row = 0; row < rows; row++) {
             double a = recapFade(t, stats.getMistakeTick(row));
@@ -739,7 +1166,7 @@ public class GamePanel extends Canvas {
             gc.setGlobalAlpha(a);
             gc.setFill(Color.WHITE);
             drawCentered(gc, "+ " + (mistakes.size() - rows) + " more kinds of mistakes",
-                    Font.font("Arial", FontWeight.NORMAL, 13), centerX, 346 + rows * 40 + 12);
+                    plain(13), centerX, 346 + rows * 40 + 12);
             gc.setGlobalAlpha(1.0);
         }
     }
@@ -757,7 +1184,7 @@ public class GamePanel extends Canvas {
         gc.setFont(bold(14));
         gc.fillText("DID YOU KNOW?", 100, 520);
 
-        Font font = Font.font("Arial", FontWeight.NORMAL, 15);
+        Font font = plain(15);
         List<String> lines = lessonLines(gameManager.getRecapLesson(), font);
         gc.setFill(Color.WHITE);
         gc.setFont(font);
@@ -821,7 +1248,12 @@ public class GamePanel extends Canvas {
         gc.setFill(Color.WHITE);
         int whereNumber = gameManager.getMode() == GameMode.LEVELS ? gameManager.getLevel() : gameManager.getStage();
         drawCentered(gc, "Score: " + gameManager.getScore() + "   " + where + whereNumber,
-                Font.font("Arial", FontWeight.NORMAL, 20), centerX, 280);
+                plain(20), centerX, 280);
+
+        if (gameManager.isNewRecord() && (System.currentTimeMillis() / 400) % 2 == 0) {
+            gc.setFill(Color.YELLOW);
+            drawCentered(gc, "NEW HIGH SCORE!", bold(14), centerX, 298);
+        }
 
         if (gameManager.isEnteringName()) {
             drawNameEntry(gc);
@@ -832,7 +1264,7 @@ public class GamePanel extends Canvas {
 
     private void drawNameEntry(GraphicsContext gc) {
         gc.setFill(Color.WHITE);
-        drawCentered(gc, "Enter your name:", Font.font("Arial", FontWeight.NORMAL, 20), centerX, 325);
+        drawCentered(gc, "Enter your name:", plain(20), centerX, 325);
 
         gc.setFill(Color.WHITE);
         gc.fillRoundRect(centerX - 110, 340, 220, 36, 10, 10);
@@ -844,21 +1276,21 @@ public class GamePanel extends Canvas {
         gc.fillText(shown, centerX - 100, 365);
 
         gc.setFill(Color.WHITE);
-        drawCentered(gc, "Press ENTER to confirm", Font.font("Arial", FontWeight.NORMAL, 14), centerX, 405);
+        drawCentered(gc, "Press ENTER to confirm", plain(14), centerX, 405);
     }
 
     private void drawLeaderboard(GraphicsContext gc) {
         gc.setFill(Color.YELLOW);
         String heading = gameManager.getMode() == GameMode.LEVELS ? "TOP 3 - LEVELS" : "TOP 3 - UNLIMITED";
-        drawCentered(gc, heading, bold(20), centerX, 312);
+        drawCentered(gc, heading, bold(20), centerX, 322);
 
-        Font plain18 = Font.font("Arial", FontWeight.NORMAL, 18);
+        Font plain18 = plain(18);
         gc.setFill(Color.WHITE);
         gc.setFont(plain18);
         List<ScoreEntry> top = gameManager.getTopScores();
         for (int i = 0; i < top.size(); i++) {
             ScoreEntry entry = top.get(i);
-            int rowY = 340 + i * 26;
+            int rowY = 346 + i * 26;
             gc.fillText((i + 1) + ". " + entry.getName(), centerX - 120, rowY);
 
             String scoreText = String.valueOf(entry.getScore());
@@ -867,6 +1299,69 @@ public class GamePanel extends Canvas {
 
         drawButton(gc, BTN_RESTART, Color.WHITE, "RESTART", bold(20), COLOR_PAPER, false);
         drawButton(gc, BTN_GAMEOVER_MENU, Color.WHITE, "MENU", bold(20), COLOR_PLASTIC, false);
+    }
+
+    // ================= overlays on every screen =================
+
+    // faint CRT lines: the retro look (can be switched off in SETTINGS)
+    private void drawScanlines(GraphicsContext gc) {
+        gc.setFill(Color.rgb(0, 0, 0, 0.07));
+        for (int y = 0; y < height; y += 3) {
+            gc.fillRect(0, y, width, 1);
+        }
+    }
+
+    // "ACHIEVEMENT UNLOCKED" banner that slides down from the top
+    private void drawToast(GraphicsContext gc) {
+        if (toasts.isEmpty()) return;
+
+        Achievement a = toasts.get(0);
+        double p = Math.min(1, Math.min((TOAST_TICKS - toastTicks) / 15.0, toastTicks / 15.0));
+        double x = centerX - 190;
+        double y = -64 + p * 118;
+
+        gc.setFill(COLOR_SHADE);
+        gc.fillRoundRect(x + 3, y + 5, 380, 54, 14, 14);
+        gc.setFill(COLOR_SCORE);
+        gc.fillRoundRect(x, y, 380, 54, 14, 14);
+        gc.setStroke(COLOR_GOLD);
+        gc.setLineWidth(3);
+        gc.strokeRoundRect(x, y, 380, 54, 14, 14);
+        gc.setLineWidth(1);
+
+        drawStar(gc, x + 30, y + 27, 17, COLOR_GOLD);
+        gc.setFill(COLOR_GOLD);
+        gc.setFont(bold(11));
+        gc.fillText("ACHIEVEMENT UNLOCKED", x + 60, y + 21);
+        gc.setFill(Color.WHITE);
+        gc.setFont(bold(16));
+        gc.fillText(a.getTitle(), x + 60, y + 43);
+    }
+
+    private void drawMuteButton(GraphicsContext gc) {
+        boolean muted = gameManager.getSettings().isMuted();
+        int[] b = BTN_MUTE;
+        gc.setFill(Color.rgb(18, 58, 82, 0.85));
+        gc.fillRoundRect(b[0], b[1], b[2], b[3], 10, 10);
+
+        double cx = b[0] + b[2] / 2.0;
+        double cy = b[1] + b[3] / 2.0;
+        gc.setFill(Color.WHITE);
+        gc.fillRect(cx - 10, cy - 4, 6, 8);
+        gc.fillPolygon(new double[]{cx - 4, cx + 3, cx + 3, cx - 4}, new double[]{cy - 4, cy - 9, cy + 9, cy + 4}, 4);
+
+        if (muted) {
+            gc.setStroke(COLOR_BAD);
+            gc.setLineWidth(3);
+            gc.strokeLine(cx + 6, cy - 6, cx + 14, cy + 6);
+            gc.strokeLine(cx + 14, cy - 6, cx + 6, cy + 6);
+        } else {
+            gc.setStroke(Color.WHITE);
+            gc.setLineWidth(2);
+            gc.strokeArc(cx - 2, cy - 6, 12, 12, -50, 100, ArcType.OPEN);
+            gc.strokeArc(cx + 2, cy - 10, 14, 20, -50, 100, ArcType.OPEN);
+        }
+        gc.setLineWidth(1);
     }
 
     // ================= buttons and hit-testing =================
@@ -894,6 +1389,11 @@ public class GamePanel extends Canvas {
     public boolean isLevelsButtonHit(double x, double y) {return hit(BTN_LEVELS, x, y);}
     public boolean isUnlimitedButtonHit(double x, double y) {return hit(BTN_UNLIMITED, x, y);}
     public boolean isTutorialButtonHit(double x, double y) {return hit(BTN_TUTORIAL, x, y);}
+    public boolean isHelpButtonHit(double x, double y) {return hit(BTN_MENU_HELP, x, y);}
+    public boolean isTrophiesButtonHit(double x, double y) {return hit(BTN_MENU_TROPHIES, x, y);}
+    public boolean isSettingsButtonHit(double x, double y) {return hit(BTN_MENU_SETTINGS, x, y);}
+    public boolean isInstructionsBackHit(double x, double y) {return hit(BTN_INSTRUCTIONS_BACK, x, y);}
+    public boolean isMuteHit(double x, double y) {return hit(BTN_MUTE, x, y);}
     public boolean isIntroStartHit(double x, double y) {return hit(BTN_INTRO_START, x, y);}
     public boolean isCompleteNextHit(double x, double y) {return hit(BTN_COMPLETE_NEXT, x, y);}
     public boolean isCompleteMenuHit(double x, double y) {return hit(BTN_COMPLETE_MENU, x, y);}
@@ -904,6 +1404,7 @@ public class GamePanel extends Canvas {
     public boolean isPauseResumeHit(double x, double y) {return hit(BTN_PAUSE_RESUME, x, y);}
     public boolean isPauseRestartHit(double x, double y) {return hit(BTN_PAUSE_RESTART, x, y);}
     public boolean isPauseMenuHit(double x, double y) {return hit(BTN_PAUSE_MENU, x, y);}
+    public boolean isPauseSoundHit(double x, double y) {return hit(BTN_PAUSE_SOUND, x, y);}
     public boolean isRecapContinueHit(double x, double y) {return hit(BTN_RECAP_CONTINUE, x, y);}
 
     // the tutorial's NEXT / PLAY LEVELS button only exists on some steps
@@ -922,7 +1423,11 @@ public class GamePanel extends Canvas {
     }
 
     private Font bold(double size) {
-        return Font.font("Arial", FontWeight.BOLD, size);
+        return Fonts.bold(size);
+    }
+
+    private Font plain(double size) {
+        return Fonts.plain(size);
     }
 
     private void drawCentered(GraphicsContext gc, String s, Font font, double centerX, double baselineY) {

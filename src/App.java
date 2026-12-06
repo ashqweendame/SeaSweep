@@ -1,28 +1,54 @@
+import audio.SoundManager;
+import engine.GameConfig;
+import engine.GameEvent;
+import engine.GameManager;
 import javafx.animation.Animation;
 import javafx.animation.KeyFrame;
 import javafx.animation.Timeline;
 import javafx.application.Application;
-import javafx.scene.Group;
+import javafx.geometry.Rectangle2D;
 import javafx.scene.Scene;
 import javafx.scene.input.KeyCode;
+import javafx.scene.layout.Pane;
+import javafx.stage.Screen;
 import javafx.stage.Stage;
 import javafx.util.Duration;
-
-import engine.GameManager;
 import view.GamePanel;
 
 public class App extends Application {
 
+    private GameManager manager;
+    private SoundManager sound;
+    private boolean windowFocused = true;
+
     @Override
     public void start(Stage stage) {
-        GameManager manager = new GameManager();
+        manager = new GameManager();
         GamePanel panel = new GamePanel(manager);
+        sound = new SoundManager();
 
-        Scene scene = new Scene(new Group(panel));
+        // The game is drawn on a fixed 900x700 canvas that is scaled to fit the window, so it works on small
+        // screens, can be resized, and goes fullscreen with F11 (mouse coordinates stay in game pixels).
+        Pane root = new Pane(panel);
+        root.setStyle("-fx-background-color: #0b1f2e;");
+
+        Rectangle2D screen = Screen.getPrimary().getVisualBounds();
+        double fit = Math.min(1.0, Math.min((screen.getHeight() - 70) / GameConfig.WINDOW_HEIGHT,
+                (screen.getWidth() - 20) / GameConfig.WINDOW_WIDTH));
+        Scene scene = new Scene(root, GameConfig.WINDOW_WIDTH * fit, GameConfig.WINDOW_HEIGHT * fit);
+
+        scene.widthProperty().addListener((obs, o, n) -> fitPanel(panel, scene));
+        scene.heightProperty().addListener((obs, o, n) -> fitPanel(panel, scene));
+        fitPanel(panel, scene);
 
         // keyboard: what a key does depends on the current screen
         scene.setOnKeyPressed(e -> {
             KeyCode code = e.getCode();
+
+            if (code == KeyCode.F11) {
+                stage.setFullScreen(!stage.isFullScreen());
+                return;
+            }
 
             switch (manager.getState()) {
                 case MENU:
@@ -32,10 +58,29 @@ public class App extends Application {
                         manager.startUnlimited();
                     } else if (code == KeyCode.T) {
                         manager.startTutorial();
+                    } else if (code == KeyCode.H) {
+                        manager.openInstructions();
+                    } else if (code == KeyCode.A) {
+                        manager.openAchievements();
+                    } else if (code == KeyCode.S) {
+                        manager.openSettings();
                     }
                     break;
 
                 case LEVEL_SELECT:
+                    if (code == KeyCode.ESCAPE) {
+                        manager.returnToMenu();
+                    }
+                    break;
+
+                case INSTRUCTIONS:
+                case ACHIEVEMENTS:
+                    if (code == KeyCode.ESCAPE || code == KeyCode.ENTER) {
+                        manager.returnToMenu();
+                    }
+                    break;
+
+                case SETTINGS:
                     if (code == KeyCode.ESCAPE) {
                         manager.returnToMenu();
                     }
@@ -72,27 +117,58 @@ public class App extends Application {
         panel.setOnMouseClicked(e -> handleClick(manager, panel, e.getX(), e.getY()));
 
         stage.setTitle("Sea Sweep!");
-        stage.setResizable(false);
+        stage.setMinWidth(480);
+        stage.setMinHeight(400);
+        stage.setFullScreenExitHint("F11 or ESC: exit fullscreen");
         stage.setScene(scene);
 
         // switching to another window stops the game instead of letting the sea carry on
         stage.focusedProperty().addListener((obs, wasFocused, isFocused) -> {
+            windowFocused = isFocused;
             if (!isFocused) {
                 manager.pause();
             }
         });
 
         stage.show();
+        sound.startMusic();
 
         panel.render(); // first frame
 
-        // 16 ms fixed tick: update first, then render
+        // 16 ms fixed tick: update first, then sound + effects for what happened, then render
         Timeline gameLoop = new Timeline(new KeyFrame(Duration.millis(16), e -> {
             manager.processFrameUpdate(0.016);
+
+            sound.sync(manager.getSettings(), manager.shouldDuckMusic() || !windowFocused);
+            for (GameEvent event : manager.drainEvents()) {
+                sound.onEvent(event);
+                panel.onEvent(event);
+            }
+
             panel.render();
         }));
         gameLoop.setCycleCount(Animation.INDEFINITE);
         gameLoop.play();
+    }
+
+    @Override
+    public void stop() {
+        if (manager != null) {
+            manager.saveProfile();
+        }
+        if (sound != null) {
+            sound.close();
+        }
+    }
+
+    // scales the game canvas to the window, keeping its proportions, centered
+    private static void fitPanel(GamePanel panel, Scene scene) {
+        double s = Math.min(scene.getWidth() / GameConfig.WINDOW_WIDTH, scene.getHeight() / GameConfig.WINDOW_HEIGHT);
+        if (s <= 0) return;
+        panel.setScaleX(s);
+        panel.setScaleY(s);
+        panel.setLayoutX((scene.getWidth() - GameConfig.WINDOW_WIDTH) / 2.0);
+        panel.setLayoutY((scene.getHeight() - GameConfig.WINDOW_HEIGHT) / 2.0);
     }
 
     private static void handlePlayingKey(GameManager manager, KeyCode code) {
@@ -162,6 +238,12 @@ public class App extends Application {
     }
 
     private static void handleClick(GameManager manager, GamePanel panel, double x, double y) {
+        // the speaker icon is on every screen
+        if (panel.isMuteHit(x, y)) {
+            manager.toggleMute();
+            return;
+        }
+
         switch (manager.getState()) {
             case MENU:
                 if (panel.isLevelsButtonHit(x, y)) {
@@ -170,6 +252,12 @@ public class App extends Application {
                     manager.startUnlimited();
                 } else if (panel.isTutorialButtonHit(x, y)) {
                     manager.startTutorial();
+                } else if (panel.isHelpButtonHit(x, y)) {
+                    manager.openInstructions();
+                } else if (panel.isTrophiesButtonHit(x, y)) {
+                    manager.openAchievements();
+                } else if (panel.isSettingsButtonHit(x, y)) {
+                    manager.openSettings();
                 }
                 break;
 
@@ -181,6 +269,32 @@ public class App extends Application {
                     if (level > 0) {
                         manager.startLevel(level);   // ignored by the manager if the level is locked
                     }
+                }
+                break;
+
+            case INSTRUCTIONS:
+                if (panel.isInstructionsBackHit(x, y)) {
+                    manager.returnToMenu();
+                }
+                break;
+
+            case ACHIEVEMENTS:
+                if (panel.isBackButtonHit(x, y)) {
+                    manager.returnToMenu();
+                }
+                break;
+
+            case SETTINGS:
+                switch (panel.settingsHit(x, y)) {
+                    case GamePanel.SET_MUSIC_DOWN: manager.changeMusicVolume(-0.1); break;
+                    case GamePanel.SET_MUSIC_UP: manager.changeMusicVolume(0.1); break;
+                    case GamePanel.SET_SFX_DOWN: manager.changeSfxVolume(-0.1); break;
+                    case GamePanel.SET_SFX_UP: manager.changeSfxVolume(0.1); break;
+                    case GamePanel.SET_MUTE: manager.toggleMute(); break;
+                    case GamePanel.SET_SCANLINES: manager.toggleScanlines(); break;
+                    case GamePanel.SET_FONT: manager.toggleRetroFont(); break;
+                    case GamePanel.SET_BACK: manager.returnToMenu(); break;
+                    default: break;
                 }
                 break;
 
@@ -206,6 +320,8 @@ public class App extends Application {
                             manager.restart();
                         } else if (panel.isPauseMenuHit(x, y)) {
                             manager.returnToMenu();
+                        } else if (panel.isPauseSoundHit(x, y)) {
+                            manager.toggleMute();
                         }
                         break;
                     case RECAP:

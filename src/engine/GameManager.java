@@ -1,7 +1,10 @@
 package engine;
 
 import io.HighScoreManager;
+import io.ProfileManager;
 import io.ProgressManager;
+import io.SettingsManager;
+import model.Achievement;
 import model.BinType;
 import model.ScoreEntry;
 import model.Trash;
@@ -10,11 +13,23 @@ import model.TrashSpawner;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Random;
 
-// The rules: modes, levels, score, lives, spawning, and what a drop on a bin means.
+// The rules: modes, levels, score, lives, combos, spawning, and what a drop on a bin means.
+// It never plays a sound or draws anything: it announces GameEvents (see drainEvents) and App passes them on.
 public class GameManager {
     private final int START_LIVES = 3;
     private final int POINTS_PER_PIECE = 10;
+
+    // ---- combos and bonuses ----
+    public static final int STREAK_PER_TIER = 3;       // correct sorts in a row for each +1 multiplier
+    public static final int MAX_MULTIPLIER = 5;
+    private final int LIFE_STREAK = 8;                 // a streak this long heals one life (never above the start)
+    private final int GOLDEN_CHANCE_PERCENT = 7;       // chance a spawned single-material piece is golden
+    private final int GOLDEN_BONUS = 40;               // extra base points for a golden piece (then x multiplier)
+    private final int CLEAR_BONUS = 50;                // for clearing a level
+    private final int PERFECT_BONUS = 100;             // ...with no mistakes at all
+
     // ---- unlimited mode: its own tuning, independent of the level table ----
     // Only the trash introduction order (pool, bins, "new" pieces per stage) is shared with LevelData.
     private final int PIECES_PER_STAGE = 10;                 // correct sorts before the next stage
@@ -41,6 +56,10 @@ public class GameManager {
     private final HighScoreManager levelScores = new HighScoreManager("highscore-levels.txt");
     private final HighScoreManager unlimitedScores = new HighScoreManager("highscore-unlimited.txt");
     private final ProgressManager progress = new ProgressManager("progress.txt", LevelData.TOTAL_LEVELS);
+    private final SettingsManager settings = new SettingsManager("settings.properties");
+    private final ProfileManager profile = new ProfileManager("profile.properties");
+    private final Random rand = new Random();
+    private final List<GameEvent> events = new ArrayList<>();
 
     private int cleared;                   // how many levels have been cleared (level N is open when N <= cleared + 1)
     private int level = 1;                 // levels mode only: the level being played
@@ -51,6 +70,8 @@ public class GameManager {
     private int correctCount = 0;
     private int spawnedThisLevel = 0;
     private int spawnTimer = 0;
+    private int streak = 0;                // correct sorts in a row (any mistake resets it)
+    private int bestStreak = 0;            // best streak this level / run
 
     private RunStats stats = new RunStats();   // what happened this level (or this whole unlimited run)
     private int recapTicks = 0;                // how far the recap animation has got
@@ -59,8 +80,11 @@ public class GameManager {
 
     private boolean victory = false;
     private boolean enteringName = false;
+    private boolean newRecord = false;
     private final StringBuilder nameInput = new StringBuilder();
     private List<ScoreEntry> topScores = new ArrayList<>();
+    private int bestLevelsScore = 0;
+    private int bestUnlimitedScore = 0;
 
     private String message = "";
     private boolean messageGood = true;
@@ -68,6 +92,31 @@ public class GameManager {
 
     public GameManager(){
         cleared = progress.loadCleared();
+        refreshBests();
+    }
+
+    // ================= events =================
+
+    private void emit(GameEvent e){
+        events.add(e);
+    }
+
+    private void click(){
+        emit(GameEvent.at(GameEvent.Type.UI_CLICK, 0, 0));
+    }
+
+    private void unlock(Achievement a){
+        if(profile.unlock(a)){
+            emit(GameEvent.at(GameEvent.Type.ACHIEVEMENT, 0, 0).text(a.name()));
+        }
+    }
+
+    // everything that happened since the last call (App calls this once per tick)
+    public List<GameEvent> drainEvents(){
+        List<GameEvent> out = new ArrayList<>(events);
+        events.clear();
+        out.addAll(tutorial.drainEvents());
+        return out;
     }
 
     // ================= screens =================
@@ -75,13 +124,33 @@ public class GameManager {
     // the grid of levels (from the menu, the tutorial, or the level-complete card)
     public void openLevelSelect(){
         if(state == GameState.PLAYING && enteringName) return;
+        click();
         state = GameState.LEVEL_SELECT;
+    }
+
+    public void openInstructions(){
+        if(state != GameState.MENU) return;
+        click();
+        state = GameState.INSTRUCTIONS;
+    }
+
+    public void openAchievements(){
+        if(state != GameState.MENU) return;
+        click();
+        state = GameState.ACHIEVEMENTS;
+    }
+
+    public void openSettings(){
+        if(state != GameState.MENU) return;
+        click();
+        state = GameState.SETTINGS;
     }
 
     // starts one specific level from the grid; locked levels are refused here, not just greyed out on screen
     public void startLevel(int number){
         if(!isUnlocked(number)) return;
 
+        click();
         mode = GameMode.LEVELS;
         score = 0;
         level = number;
@@ -90,6 +159,7 @@ public class GameManager {
     }
 
     public void startUnlimited(){
+        click();
         mode = GameMode.UNLIMITED;
         score = 0;
         stage = 1;
@@ -102,14 +172,17 @@ public class GameManager {
     }
 
     public void startTutorial(){
+        click();
         tutorial.start();
         state = GameState.TUTORIAL;
     }
 
-    // from the tutorial, the grid, or a run (unless the name prompt is open)
+    // from the tutorial, the grid, the info screens, or a run (unless the name prompt is open)
     public void returnToMenu(){
         if(state == GameState.TUTORIAL || state == GameState.LEVEL_SELECT
+                || state == GameState.INSTRUCTIONS || state == GameState.ACHIEVEMENTS || state == GameState.SETTINGS
                 || (state == GameState.PLAYING && !enteringName)){
+            click();
             state = GameState.MENU;
         }
     }
@@ -117,6 +190,7 @@ public class GameManager {
     // leaving a run quietly (ESC on a card): back to the grid in levels mode, the menu in unlimited
     public void exitRun(){
         if(state != GameState.PLAYING || enteringName) return;
+        click();
         state = (mode == GameMode.LEVELS) ? GameState.LEVEL_SELECT : GameState.MENU;
     }
 
@@ -124,11 +198,25 @@ public class GameManager {
         if(state != GameState.TUTORIAL) return;
 
         if(tutorial.isFinished()){
+            unlock(Achievement.GRADUATE);
             openLevelSelect();
         }else{
+            click();
             tutorial.confirm();
         }
     }
+
+    // ================= settings =================
+
+    // lifetime stats (total sorted, best streak) are kept in memory during play; App saves them on exit
+    public void saveProfile() {profile.save();}
+
+    public SettingsManager getSettings() {return settings;}
+    public void toggleMute() {settings.toggleMuted(); click();}
+    public void changeMusicVolume(double delta) {settings.changeMusicVolume(delta); click();}
+    public void changeSfxVolume(double delta) {settings.changeSfxVolume(delta); click();}
+    public void toggleScanlines() {settings.toggleScanlines(); click();}
+    public void toggleRetroFont() {settings.toggleRetroFont(); click();}
 
     // ================= progress =================
 
@@ -160,10 +248,13 @@ public class GameManager {
 
     private void resetRound(){
         lives = START_LIVES;
+        streak = 0;
+        bestStreak = 0;
         spawnedThisLevel = 0;
         spawnTimer = 30;
         victory = false;
         enteringName = false;
+        newRecord = false;
         nameInput.setLength(0);
         topScores = new ArrayList<>();
         clearMessage();
@@ -175,12 +266,14 @@ public class GameManager {
 
     public void confirmIntro(){
         if(state == GameState.PLAYING && phase == GamePhase.INTRO){
+            click();
             phase = GamePhase.RUNNING;
         }
     }
 
     public void nextLevel(){
         if(state == GameState.PLAYING && phase == GamePhase.LEVEL_COMPLETE){
+            click();
             level++;
             beginLevel();
         }
@@ -190,6 +283,7 @@ public class GameManager {
 
     public void pause(){
         if(state == GameState.PLAYING && phase == GamePhase.RUNNING){
+            click();
             playfield.cancelDrag();   // don't leave a piece glued to the mouse
             phase = GamePhase.PAUSED;
         }
@@ -197,6 +291,7 @@ public class GameManager {
 
     public void resume(){
         if(state == GameState.PLAYING && phase == GamePhase.PAUSED){
+            click();
             phase = GamePhase.RUNNING;
         }
     }
@@ -224,6 +319,8 @@ public class GameManager {
         int washedAway = playfield.update();
         for(Trash missed : playfield.getWashedAway()){
             stats.recordMissed(missed.getKind());
+            double edgeX = Math.max(30, Math.min(GameConfig.WINDOW_WIDTH - 30, missed.getX()));
+            emit(GameEvent.at(GameEvent.Type.MISSED, edgeX, missed.getY()));
         }
         for(int i = 0; i < washedAway && phase == GamePhase.RUNNING; i++){
             loseLife("Washed away! You lost a life.");
@@ -249,6 +346,12 @@ public class GameManager {
         TrashKind kind = spawner.pickKind(currentPool(), currentFeatured());
         Trash trash = spawner.createTrash(kind, GameConfig.WINDOW_WIDTH, currentSpeed(),
                 GameConfig.BAND_TOP, GameConfig.BAND_BOTTOM);
+
+        // now and then a shiny bonus piece (never on level 1, which is still teaching the basics)
+        if(!trash.isComposite() && (mode == GameMode.UNLIMITED || level >= 2)
+                && rand.nextInt(100) < GOLDEN_CHANCE_PERCENT){
+            trash.setGolden(true);
+        }
 
         if(playfield.hasRoomFor(trash)){
             playfield.add(trash);
@@ -303,12 +406,27 @@ public class GameManager {
 
         if(spawnedThisLevel >= levelData.getQuota() && playfield.isEmpty()){
             recordCleared(level);   // unlocks the next level (and is saved right away)
+            awardLevelBonus();
+            if(level >= 5) unlock(Achievement.HALFWAY);
+            if(lives == 1) unlock(Achievement.CLOSE_CALL);
+
             if(level >= LevelData.TOTAL_LEVELS){
                 endRun(true);
             }else{
+                emit(GameEvent.at(GameEvent.Type.LEVEL_COMPLETE, GameConfig.WINDOW_WIDTH / 2.0, 200));
+                profile.save();
                 beginRecap(false);
             }
         }
+    }
+
+    private void awardLevelBonus(){
+        boolean perfect = stats.getMistakes().isEmpty();
+        int bonus = CLEAR_BONUS + (perfect ? PERFECT_BONUS : 0);
+        if(perfect) unlock(Achievement.CLEAN_SWEEP);
+        score += bonus;
+        emit(GameEvent.at(GameEvent.Type.BONUS, GameConfig.WINDOW_WIDTH / 2.0, 330)
+                .value(bonus).text(perfect ? "PERFECT!" : "CLEARED!"));
     }
 
     // ================= mouse =================
@@ -317,7 +435,14 @@ public class GameManager {
         if(state == GameState.TUTORIAL){
             tutorial.mousePressed(x, y, clickCount);
         }else if(state == GameState.PLAYING && phase == GamePhase.RUNNING){
-            playfield.press(x, y, clickCount);
+            Playfield.PressResult result = playfield.press(x, y, clickCount);
+            if(result == Playfield.PressResult.SPLIT){
+                emit(GameEvent.at(GameEvent.Type.SPLIT, x, y));
+                profile.addInt("totalSplits", 1);
+                unlock(Achievement.SPLIT_SECOND);
+            }else if(result == Playfield.PressResult.GRABBED){
+                emit(GameEvent.at(GameEvent.Type.GRAB, x, y));
+            }
         }
     }
 
@@ -340,13 +465,15 @@ public class GameManager {
     private void handleDrop(Playfield.DropResult result){
         Trash dropped = playfield.getLastDropped();
         BinType droppedBin = playfield.getLastDropBin();
+        double dx = dropped != null ? dropped.getX() : GameConfig.WINDOW_WIDTH / 2.0;
+        double dy = dropped != null ? dropped.getY() : GameConfig.BAND_BOTTOM;
 
         switch(result){
             case CORRECT:
                 if(dropped != null){
                     stats.recordSorted(dropped.getKind(), droppedBin);
                 }
-                score += POINTS_PER_PIECE;
+                scoreCorrect(dropped, droppedBin, dx, dy);
                 correctCount++;
                 checkStageUp();
                 break;
@@ -354,20 +481,58 @@ public class GameManager {
                 if(dropped != null){
                     stats.recordWrong(dropped.getKind(), droppedBin);
                 }
+                emit(GameEvent.at(GameEvent.Type.WRONG, dx, dy).bin(droppedBin));
                 loseLife("Wrong bin! You lost a life.");
                 break;
             case UNSPLIT:
                 if(dropped != null){
                     stats.recordNotSplit(dropped.getKind());
                 }
+                emit(GameEvent.at(GameEvent.Type.UNSPLIT, dx, dy));
                 loseLife("Split it first! You lost a life.");
                 break;
             case NEEDS_SPLIT:
+                emit(GameEvent.at(GameEvent.Type.NEEDS_SPLIT, dx, dy));
                 setMessage("Double-click it first to split it into pieces!", false);
                 break;
             default:
                 break;
         }
+    }
+
+    // a correct sort: streak, multiplier, points, bonus pieces, healing, trophies
+    private void scoreCorrect(Trash dropped, BinType bin, double x, double y){
+        int multiplierBefore = getMultiplier();
+        streak++;
+        bestStreak = Math.max(bestStreak, streak);
+        int multiplier = getMultiplier();
+
+        boolean golden = dropped != null && dropped.isGolden();
+        int points = (POINTS_PER_PIECE + (golden ? GOLDEN_BONUS : 0)) * multiplier;
+        score += points;
+
+        emit(GameEvent.at(GameEvent.Type.SORTED, x, y).value(points).extra(streak).bin(bin));
+        if(golden){
+            emit(GameEvent.at(GameEvent.Type.GOLDEN, x, y).value(GOLDEN_BONUS * multiplier));
+            unlock(Achievement.MIDAS);
+        }
+        if(multiplier > multiplierBefore){
+            emit(GameEvent.at(GameEvent.Type.STREAK, GameConfig.WINDOW_WIDTH / 2.0, 170).value(multiplier));
+        }
+        if(streak % LIFE_STREAK == 0 && lives < START_LIVES){
+            lives++;
+            emit(GameEvent.at(GameEvent.Type.EXTRA_LIFE, x, y));
+            unlock(Achievement.LIFE_SAVER);
+        }
+
+        profile.addInt("totalSorted", 1);
+        profile.recordMax("bestStreak", streak);
+
+        unlock(Achievement.FIRST_CATCH);
+        if(streak >= 6) unlock(Achievement.HOT_STREAK);
+        if(streak >= 10) unlock(Achievement.ON_FIRE);
+        if(streak >= 25) unlock(Achievement.UNSTOPPABLE);
+        if(score >= 500) unlock(Achievement.HIGH_ROLLER);
     }
 
     // unlimited mode: every PIECES_PER_STAGE correct sorts the next stage's trash and bin arrive
@@ -379,6 +544,8 @@ public class GameManager {
             stage = newStage;
             playfield.setBins(currentBins());
             announceNewTrash();
+            emit(GameEvent.at(GameEvent.Type.STAGE_UP, GameConfig.WINDOW_WIDTH / 2.0, 170).value(stage));
+            if(stage >= 5) unlock(Achievement.DEEP_DIVER);
         }
     }
 
@@ -387,6 +554,7 @@ public class GameManager {
     }
 
     private void loseLife(String reason){
+        streak = 0;
         lives--;
         setMessage(reason, false);
         if(lives <= 0){
@@ -396,6 +564,10 @@ public class GameManager {
 
     private void endRun(boolean won){
         victory = won;
+        if(won) unlock(Achievement.SEA_HERO);
+        emit(GameEvent.at(won ? GameEvent.Type.VICTORY : GameEvent.Type.GAME_OVER, GameConfig.WINDOW_WIDTH / 2.0, 300));
+        profile.addInt("gamesPlayed", 1);
+        profile.save();
         beginRecap(true);
     }
 
@@ -427,6 +599,7 @@ public class GameManager {
     // once the animation is finished: on to the level-complete card or the game-over screen
     public void continueRecap(){
         if(state == GameState.PLAYING && isRecapDone() && recapTicks >= RunStats.INPUT_DELAY){
+            click();
             if(recapEndsRun){
                 phase = GamePhase.GAME_OVER;
                 enteringName = true;
@@ -471,9 +644,25 @@ public class GameManager {
         }
 
         HighScoreManager scores = (mode == GameMode.LEVELS) ? levelScores : unlimitedScores;
+        List<ScoreEntry> before = scores.getTopScores(1);
+        newRecord = score > 0 && (before.isEmpty() || score > before.get(0).getScore());
+
         scores.saveScore(name, score);
         topScores = scores.getTopScores(TOP_SCORE_COUNT);
         enteringName = false;
+        refreshBests();
+
+        click();
+        if(newRecord){
+            emit(GameEvent.at(GameEvent.Type.RECORD, GameConfig.WINDOW_WIDTH / 2.0, 300));
+        }
+    }
+
+    private void refreshBests(){
+        List<ScoreEntry> l = levelScores.getTopScores(1);
+        bestLevelsScore = l.isEmpty() ? 0 : l.get(0).getScore();
+        List<ScoreEntry> u = unlimitedScores.getTopScores(1);
+        bestUnlimitedScore = u.isEmpty() ? 0 : u.get(0).getScore();
     }
 
     // restart is offered on the game-over screen (after the name is entered) and on the pause card
@@ -518,13 +707,24 @@ public class GameManager {
     public int getStage() {return stage;}
     public int getScore() {return score;}
     public int getLives() {return lives;}
+    public int getStreak() {return streak;}
+    public int getBestStreak() {return bestStreak;}
+    public int getMultiplier() {return Math.min(MAX_MULTIPLIER, 1 + streak / STREAK_PER_TIER);}
     public boolean isGameOver() {return phase == GamePhase.GAME_OVER;}
     public boolean isVictory() {return victory;}
     public boolean isEnteringName() {return enteringName;}
+    public boolean isNewRecord() {return newRecord;}
     public String getNameInput() {return nameInput.toString();}
     public List<ScoreEntry> getTopScores() {return new ArrayList<>(topScores);}
     public String getMessage() {return messageTicks > 0 ? message : "";}
     public boolean isMessageGood() {return messageGood;}
+    public int getBestScore(GameMode m) {return m == GameMode.LEVELS ? bestLevelsScore : bestUnlimitedScore;}
+    public boolean isAchievementUnlocked(Achievement a) {return profile.isUnlocked(a);}
+    public int getUnlockedCount() {return profile.getUnlockedCount();}
+    public int getBestStreakEver() {return profile.getInt("bestStreak");}
+
+    // true while the music should sit lower (the game is paused)
+    public boolean shouldDuckMusic() {return state == GameState.PLAYING && phase == GamePhase.PAUSED;}
 
     // the recap screen
     public RunStats getStats() {return stats;}

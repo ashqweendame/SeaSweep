@@ -23,6 +23,7 @@ public abstract class Trash {
     private double baseY;
     private double bobPhase;
     private boolean dragging;
+    private boolean golden;           // a shiny bonus piece: sorted correctly, it is worth extra points
 
     protected Trash(TrashKind kind, double x, double baseY, double velocityX, int size, double bobPhase){
         this.kind = kind;
@@ -88,4 +89,6 @@ public abstract class Trash {
     public double getVelocityX() {return velocityX;}
     public double getBobPhase() {return bobPhase;}
     public boolean isDragging() {return dragging;}
+    public boolean isGolden() {return golden;}
+    public void setGolden(boolean golden) {this.golden = golden;}
 }

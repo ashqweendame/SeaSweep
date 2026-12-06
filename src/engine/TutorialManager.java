@@ -5,6 +5,7 @@ import model.Trash;
 import model.TrashKind;
 import model.TrashSpawner;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
@@ -32,6 +33,7 @@ public class TutorialManager {
 
     private final Playfield field = new Playfield(GameConfig.WINDOW_WIDTH, GameConfig.WINDOW_HEIGHT);
     private final TrashSpawner spawner = new TrashSpawner();
+    private final List<GameEvent> cues = new ArrayList<>();   // sounds / effects, handed on through GameManager
 
     private int step = STEP_INTRO;
     private int practiceCorrect = 0;
@@ -46,6 +48,12 @@ public class TutorialManager {
         goToStep(STEP_INTRO);
     }
 
+    public List<GameEvent> drainEvents(){
+        List<GameEvent> out = new ArrayList<>(cues);
+        cues.clear();
+        return out;
+    }
+
     // ================= one tick =================
 
     public void update(){
@@ -58,6 +66,10 @@ public class TutorialManager {
         if(step == STEP_PRACTICE){
             if(washedAway > 0){
                 setFeedback("Washed away! That costs a life in the real game.", false);
+                for(Trash lost : field.getWashedAway()){
+                    double edgeX = Math.max(30, Math.min(GameConfig.WINDOW_WIDTH - 30, lost.getX()));
+                    cues.add(GameEvent.at(GameEvent.Type.MISSED, edgeX, lost.getY()));
+                }
             }
             if(spawnTimer > 0){
                 spawnTimer--;
@@ -86,6 +98,11 @@ public class TutorialManager {
         if(!isInteractive()) return;
 
         Playfield.PressResult result = field.press(x, y, clickCount);
+        if(result == Playfield.PressResult.SPLIT){
+            cues.add(GameEvent.at(GameEvent.Type.SPLIT, x, y));
+        }else if(result == Playfield.PressResult.GRABBED){
+            cues.add(GameEvent.at(GameEvent.Type.GRAB, x, y));
+        }
         if(result == Playfield.PressResult.SPLIT && step == STEP_SPLIT){
             setFeedback("Split! Now drag each piece to its bin.", true);
             goToStep(STEP_SORT_PARTS);
@@ -101,11 +118,19 @@ public class TutorialManager {
     public void mouseReleased(){
         if(!isInteractive()) return;
 
-        switch(field.release()){
+        Playfield.DropResult result = field.release();
+        Trash dropped = field.getLastDropped();
+        BinType droppedBin = field.getLastDropBin();
+        double dx = dropped != null ? dropped.getX() : LESSON_X;
+        double dy = dropped != null ? dropped.getY() : LESSON_Y;
+
+        switch(result){
             case CORRECT:
+                cues.add(GameEvent.at(GameEvent.Type.SORTED, dx, dy).bin(droppedBin));
                 onCorrect();
                 break;
             case WRONG:
+                cues.add(GameEvent.at(GameEvent.Type.WRONG, dx, dy).bin(droppedBin));
                 if(step == STEP_PRACTICE){
                     setFeedback("Wrong bin! That costs a life in the real game.", false);
                 }else{
@@ -113,6 +138,7 @@ public class TutorialManager {
                 }
                 break;
             case NEEDS_SPLIT:
+                cues.add(GameEvent.at(GameEvent.Type.NEEDS_SPLIT, dx, dy));
                 setFeedback("Double-click it first to split it into pieces.", false);
                 break;
             default:
@@ -135,6 +161,7 @@ public class TutorialManager {
             practiceCorrect++;
             if(practiceCorrect >= PRACTICE_GOAL){
                 setFeedback("Correct! Practice complete.", true);
+                cues.add(GameEvent.at(GameEvent.Type.LEVEL_COMPLETE, GameConfig.WINDOW_WIDTH / 2.0, 200));
                 goToStep(STEP_DONE);
             }else{
                 setFeedback("Correct!", true);
@@ -239,8 +266,8 @@ public class TutorialManager {
         }
         return new String[]{
             "Wrong bins and washed-away trash cost lives.",
-            "Levels add new trash, new bins and more speed.",
-            "Unlimited mode never ends - how long can you last?"
+            "Sort several in a row for combo multipliers and golden bonus pieces!",
+            "Levels add new trash, new bins and more speed. Unlimited never ends."
         };
     }
 
