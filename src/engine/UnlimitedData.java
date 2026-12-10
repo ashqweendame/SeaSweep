@@ -19,11 +19,11 @@ public class UnlimitedData {
 
     // one row = the trash introduced on that stage (stage 11 first)
     private static final TrashKind[][] EXTRA_STAGES = {
-        {TrashKind.PLASTIC_BAG, TrashKind.NEWSPAPER},   // stage 11
-        {TrashKind.BANANA_PEEL},                        // stage 12
-        {TrashKind.BEER_BOTTLE},                        // stage 13
-        {TrashKind.PAINT_CAN},                          // stage 14
-        {TrashKind.JUICE_BOX}                           // stage 15 (multi-material: double-click to split)
+        {TrashKind.NEWSPAPER},   // stage 11
+        {TrashKind.APPLE}                        // stage 12
+                                // stage 13
+                                  // stage 14
+                                   // stage 15 (multi-material: double-click to split)
     };
 
     public static final int LAST_STAGE = BASE_STAGES + EXTRA_STAGES.length;

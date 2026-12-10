@@ -29,10 +29,10 @@ public class EcoFacts {
         KIND_TIPS.put(TrashKind.PAPER_TRASH, "Paper can be recycled several times, but wet or greasy paper usually can't - keep it clean and dry.");
         KIND_TIPS.put(TrashKind.CAN, "Recycling an aluminium can uses up to 95% less energy than making a new one.");
         KIND_TIPS.put(TrashKind.FACE_MASK, "Disposable masks are made of plastic fibres and can tangle sea animals - cut the ear loops before binning.");
-        KIND_TIPS.put(TrashKind.PLASTIC_BAG, "Sea turtles can mistake floating plastic bags for jellyfish and swallow them.");
+        // KIND_TIPS.put(TrashKind.PLASTIC_BAG, "Sea turtles can mistake floating plastic bags for jellyfish and swallow them.");
         KIND_TIPS.put(TrashKind.NEWSPAPER, "Old newspaper is recycled into new paper products - one more reason to keep it dry.");
-        KIND_TIPS.put(TrashKind.BANANA_PEEL, "Fruit peels can be composted into soil instead of rotting in a landfill, where they release methane.");
-        KIND_TIPS.put(TrashKind.PAINT_CAN, "Leftover paint is hazardous waste - take it to a collection point so it never reaches drains or the sea.");
+        KIND_TIPS.put(TrashKind.APPLE, "Fruit waste can be composted into soil instead of rotting in a landfill, where they release methane.");
+        // KIND_TIPS.put(TrashKind.PAINT_CAN, "Leftover paint is hazardous waste - take it to a collection point so it never reaches drains or the sea.");
         KIND_TIPS.put(TrashKind.COFFEE_LID, "Coffee lids are a different plastic from the cup, so they have to be sorted on their own.");
         KIND_TIPS.put(TrashKind.COFFEE_CONTAINER, "Most paper cups have a thin plastic lining, so they need special recycling instead of the paper bin.");
         KIND_TIPS.put(TrashKind.JAR_LID, "Metal lids are recycled separately from the glass jar they close.");
@@ -42,10 +42,10 @@ public class EcoFacts {
         KIND_TIPS.put(TrashKind.LEFTOVER_FOOD, "Leftover food is organic waste - mixed into recycling it can contaminate everything around it.");
         KIND_TIPS.put(TrashKind.COCONUT_SHELL, "Coconut shells are organic and can be composted - they don't belong in the sea.");
         KIND_TIPS.put(TrashKind.DRINKING_STRAW, "Plastic straws are so small and light that they slip through recycling machines and end up in the sea.");
-        KIND_TIPS.put(TrashKind.SKEWER_STICK, "Wooden sticks are organic and break down naturally, unlike plastic.");
+        // KIND_TIPS.put(TrashKind.SKEWER_STICK, "Wooden sticks are organic and break down naturally, unlike plastic.");
         KIND_TIPS.put(TrashKind.BULB, "Some bulbs contain mercury, so they need special disposal instead of the normal bin.");
         KIND_TIPS.put(TrashKind.BATTERY, "Batteries can leak toxic metals - always take them to a battery drop-off.");
-        KIND_TIPS.put(TrashKind.JUICE_CARTON, "Juice cartons are layers of paper, plastic and foil, so they have their own recycling stream.");
+        // KIND_TIPS.put(TrashKind.JUICE_CARTON, "Juice cartons are layers of paper, plastic and foil, so they have their own recycling stream.");
     }
 
     private EcoFacts() {}
