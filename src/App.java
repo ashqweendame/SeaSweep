@@ -50,6 +50,11 @@ public class App extends Application {
                 return;
             }
 
+            // the open mistake list uses UP / DOWN / ESC first
+            if (panel.handleRecapKey(code)) {
+                return;
+            }
+
             switch (manager.getState()) {
                 case MENU:
                     if (code == KeyCode.ENTER || code == KeyCode.L) {
@@ -112,6 +117,9 @@ public class App extends Application {
         panel.setOnMousePressed(e -> manager.mousePressed(e.getX(), e.getY(), e.getClickCount()));
         panel.setOnMouseDragged(e -> manager.mouseDragged(e.getX(), e.getY()));
         panel.setOnMouseReleased(e -> manager.mouseReleased(e.getX(), e.getY()));
+
+        // mouse wheel / touchpad: scrolls the recap's mistake list
+        panel.setOnScroll(e -> panel.scrollMistakes(e.getDeltaY()));
 
         // mouse: the buttons on each screen
         panel.setOnMouseClicked(e -> handleClick(manager, panel, e.getX(), e.getY()));
@@ -327,6 +335,8 @@ public class App extends Application {
                     case RECAP:
                         if (!manager.isRecapDone()) {
                             manager.skipRecap();
+                        } else if (panel.isMistakeToggleHit(x, y)) {
+                            panel.toggleMistakeList();
                         } else if (panel.isRecapContinueHit(x, y)) {
                             manager.continueRecap();
                         }

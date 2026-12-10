@@ -25,6 +25,7 @@ import java.util.List;
 import javafx.scene.canvas.Canvas;
 import javafx.scene.canvas.GraphicsContext;
 import javafx.scene.image.Image;
+import javafx.scene.input.KeyCode;
 import javafx.scene.paint.Color;
 import javafx.scene.shape.ArcType;
 import javafx.scene.text.Font;
@@ -37,6 +38,11 @@ public class GamePanel extends Canvas {
 
     private static final int TRANSITION_TICKS = 14;   // the quick fade when the screen changes
     private static final int TOAST_TICKS = 190;       // how long a trophy banner stays
+
+    // the recap's mistake list
+    private static final int LIST_TOP = 346;
+    private static final int ROW_H = 40;
+    private static final int OPEN_ROWS = 6;           // rows visible at once when the list is open
 
     // codes returned by settingsHit()
     public static final int SET_NONE = 0, SET_MUSIC_DOWN = 1, SET_MUSIC_UP = 2, SET_SFX_DOWN = 3,
@@ -127,6 +133,10 @@ public class GamePanel extends Canvas {
     // the recap's lesson is word-wrapped once, not every frame
     private String lessonCacheText = "";
     private List<String> lessonCacheLines = new ArrayList<>();
+
+    // whose mistake list is open (a new run has new stats, so it starts closed)
+    private RunStats expandedStats;
+    private double mistakeScroll;
 
     // the HOW TO PLAY text (heading, body) - wrapped once, on first use
     private final String[][] HOW_TO = {
@@ -993,7 +1003,9 @@ public class GamePanel extends Canvas {
         drawCentered(gc, "WHAT WENT WRONG", bold(15), centerX, 332);
         drawRecapMistakes(gc, stats, t);
 
-        drawRecapLesson(gc, stats, t);
+        if (!isMistakeListOpen()) {
+            drawRecapLesson(gc, stats, t);   // the open list takes the lesson box's space
+        }
 
         if (gameManager.isRecapDone()) {
             drawButton(gc, BTN_RECAP_CONTINUE, COLOR_GLASS, "CONTINUE", bold(18), Color.WHITE, false);
@@ -1102,7 +1114,8 @@ public class GamePanel extends Canvas {
         }
     }
 
-    // one row per kind of mistake, sliding in one after another
+    // ---- mistake list: 3 rows by default, a dropdown shows all of them ----
+
     private void drawRecapMistakes(GraphicsContext gc, RunStats stats, int t) {
         List<RunStats.Mistake> mistakes = stats.getMistakes();
 
@@ -1114,61 +1127,146 @@ public class GamePanel extends Canvas {
             return;
         }
 
-        Font textFont = plain(14);
         int rows = stats.getMistakeRows();
-        for (int row = 0; row < rows; row++) {
-            double a = recapFade(t, stats.getMistakeTick(row));
-            if (a <= 0) continue;
 
-            RunStats.Mistake m = mistakes.get(row);
-            double x = 80 + (1 - a) * 40;   // slides in from the right
-            double y = 346 + row * 40;
+        if (isMistakeListOpen()) {
+            double viewH = Math.min(OPEN_ROWS, mistakes.size()) * ROW_H - 6;
 
-            gc.setGlobalAlpha(a);
-            gc.setFill(Color.rgb(255, 255, 255, 0.12));
-            gc.fillRoundRect(x, y, 740, 34, 10, 10);
-
-            drawKindSprite(gc, m.getKind(), x + 22, y + 17, 28);
-
-            gc.setFill(Color.WHITE);
-            gc.setFont(textFont);
-            gc.fillText(EcoFacts.describe(m), x + 44, y + 22);
-
-            String tag;
-            Color tagColor;
-            Color tagText = Color.WHITE;
-            switch (m.getType()) {
-                case MISSED:
-                    tag = "MISSED";
-                    tagColor = COLOR_MISS;
-                    break;
-                case WRONG_BIN:
-                    tag = "WRONG BIN";
-                    tagColor = COLOR_TIN;
-                    break;
-                default:
-                    tag = "NOT SPLIT";
-                    tagColor = COLOR_PAPER;
-                    tagText = COLOR_SCORE;
-                    break;
+            gc.save();
+            gc.beginPath();
+            gc.rect(80, LIST_TOP, 740, viewH);
+            gc.clip();
+            for (int i = 0; i < mistakes.size(); i++) {
+                drawMistakeRow(gc, mistakes.get(i), 80, LIST_TOP + i * ROW_H - mistakeScroll);
             }
-            int tagW = 84;
-            double tagX = x + 740 - tagW - 8;
-            gc.setFill(tagColor);
-            gc.fillRoundRect(tagX, y + 7, tagW, 20, 10, 10);
-            gc.setFill(tagText);
-            drawCentered(gc, tag, bold(11), tagX + tagW / 2.0, y + 21);
-            gc.setGlobalAlpha(1.0);
+            gc.restore();
+
+            if (mistakes.size() > OPEN_ROWS) {   // scrollbar
+                double total = mistakes.size() * ROW_H - 6;
+                gc.setFill(Color.rgb(255, 255, 255, 0.15));
+                gc.fillRoundRect(828, LIST_TOP, 8, viewH, 8, 8);
+                gc.setFill(Color.WHITE);
+                gc.fillRoundRect(828, LIST_TOP + mistakeScroll / total * viewH, 8, viewH * viewH / total, 8, 8);
+                gc.setFont(plain(12));
+                gc.fillText("Scroll for more", 720, 332);
+            }
+        } else {
+            for (int row = 0; row < rows; row++) {
+                double a = recapFade(t, stats.getMistakeTick(row));
+                if (a <= 0) continue;
+
+                gc.setGlobalAlpha(a);
+                drawMistakeRow(gc, mistakes.get(row), 80 + (1 - a) * 40, LIST_TOP + row * ROW_H);   // slides in
+                gc.setGlobalAlpha(1.0);
+            }
         }
 
-        if (mistakes.size() > rows) {
-            double a = recapFade(t, stats.getMistakeTick(Math.max(0, rows - 1)) + 10);
-            gc.setGlobalAlpha(a);
+        if (mistakes.size() <= rows) return;
+
+        if (canExpandMistakes()) {
+            int[] b = mistakeToggle();
+            boolean open = isMistakeListOpen();
+            drawButton(gc, b, Color.WHITE, open ? "SHOW LESS" : "SHOW ALL (" + mistakes.size() + ")",
+                    bold(13), COLOR_SCORE, false);
+
+            // little arrow: down = open the list, up = close it
+            double ax = b[0] + b[2] - 22;
+            double ay = b[1] + b[3] / 2.0;
+            double dir = open ? -4 : 4;
+            gc.setFill(COLOR_SCORE);
+            gc.fillPolygon(new double[]{ax - 6, ax + 6, ax}, new double[]{ay - dir, ay - dir, ay + dir}, 3);
+        } else {   // still animating
+            gc.setGlobalAlpha(recapFade(t, stats.getMistakeTick(rows - 1) + 10));
             gc.setFill(Color.WHITE);
             drawCentered(gc, "+ " + (mistakes.size() - rows) + " more kinds of mistakes",
-                    plain(13), centerX, 346 + rows * 40 + 12);
+                    plain(13), centerX, LIST_TOP + rows * ROW_H + 12);
             gc.setGlobalAlpha(1.0);
         }
+    }
+
+    private void drawMistakeRow(GraphicsContext gc, RunStats.Mistake m, double x, double y) {
+        gc.setFill(Color.rgb(255, 255, 255, 0.12));
+        gc.fillRoundRect(x, y, 740, 34, 10, 10);
+
+        drawKindSprite(gc, m.getKind(), x + 22, y + 17, 28);
+
+        gc.setFill(Color.WHITE);
+        gc.setFont(plain(14));
+        gc.fillText(EcoFacts.describe(m), x + 44, y + 22);
+
+        String tag;
+        Color tagColor;
+        Color tagText = Color.WHITE;
+        switch (m.getType()) {
+            case MISSED:
+                tag = "MISSED";
+                tagColor = COLOR_MISS;
+                break;
+            case WRONG_BIN:
+                tag = "WRONG BIN";
+                tagColor = COLOR_TIN;
+                break;
+            default:
+                tag = "NOT SPLIT";
+                tagColor = COLOR_PAPER;
+                tagText = COLOR_SCORE;
+                break;
+        }
+        int tagW = 84;
+        double tagX = x + 740 - tagW - 8;
+        gc.setFill(tagColor);
+        gc.fillRoundRect(tagX, y + 7, tagW, 20, 10, 10);
+        gc.setFill(tagText);
+        drawCentered(gc, tag, bold(11), tagX + tagW / 2.0, y + 21);
+    }
+
+    private boolean canExpandMistakes() {
+        return gameManager.getState() == GameState.PLAYING && gameManager.getPhase() == GamePhase.RECAP
+                && gameManager.isRecapDone()
+                && gameManager.getStats().getMistakes().size() > RunStats.MAX_MISTAKE_ROWS;
+    }
+
+    public boolean isMistakeListOpen() {
+        return canExpandMistakes() && expandedStats == gameManager.getStats();
+    }
+
+    // the button sits just under the last visible row
+    private int[] mistakeToggle() {
+        int limit = isMistakeListOpen() ? OPEN_ROWS : RunStats.MAX_MISTAKE_ROWS;
+        int shown = Math.min(limit, gameManager.getStats().getMistakes().size());
+        return new int[]{centerX - 110, LIST_TOP + shown * ROW_H + 2, 220, 24};
+    }
+
+    public boolean isMistakeToggleHit(double x, double y) {
+        return canExpandMistakes() && hit(mistakeToggle(), x, y);
+    }
+
+    public void toggleMistakeList() {
+        expandedStats = isMistakeListOpen() ? null : gameManager.getStats();
+        mistakeScroll = 0;
+    }
+
+    public void scrollMistakes(double deltaY) {
+        if (!isMistakeListOpen()) return;
+
+        int hidden = Math.max(0, gameManager.getStats().getMistakes().size() - OPEN_ROWS);
+        mistakeScroll = Math.max(0, Math.min(hidden * ROW_H, mistakeScroll - deltaY));
+    }
+
+    // UP / DOWN scroll the open list, ESC closes it. true = the key has been used up
+    public boolean handleRecapKey(KeyCode code) {
+        if (!isMistakeListOpen()) return false;
+
+        if (code == KeyCode.UP) {
+            scrollMistakes(ROW_H);
+        } else if (code == KeyCode.DOWN) {
+            scrollMistakes(-ROW_H);
+        } else if (code == KeyCode.ESCAPE) {
+            toggleMistakeList();
+        } else {
+            return false;
+        }
+        return true;
     }
 
     // the "did you know?" box: explains the most common mistake, or teaches a fact after a clean run
